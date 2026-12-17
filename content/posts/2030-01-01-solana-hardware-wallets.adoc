@@ -31,7 +31,7 @@ But rather to describe the context needed to work with the wallet in the code.
 The term link:https://github.com/bitcoin/bips/tree/master[BIP stands for "bitcoin improvement proposal"^]
 and all these three are "linked" to topic of how addresses used within the hardware wallets.
 
-When usual user takes a hardware wallet he is asked to to remember a generated set of words
+When usual user takes a hardware wallet he is asked to remember a generated set of words
 (most commonly 12 or 24). This is a seed phrase - a mnemonic sentence - is then converted by wallets
 to the private and public keys used to sign transactions.
 The link:https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki#user-content-Motivation[BIP-39^]
@@ -66,7 +66,7 @@ has got purpose `44'`.
 Then we have the `coin_type` that is defined for Solana being `501`
 (see link:https://github.com/satoshilabs/slips/blob/master/slip-0044.md[SLIP-44]).
 
-For Solana the base derivation path is link:https://docs.rs/solana-sdk/latest/solana_sdk/derivation_path/index.html[`m/44'/501'`^].
+For Solana the base derivation path is link:https://docs.rs/solana-derivation-path/latest/solana_derivation_path/[`m/44'/501'`^].
 
 The `account'` is considered as an independent user identity and can be understood
 as a substitution for a bank account of the user.
@@ -115,16 +115,16 @@ which is until `20` scanned addresses without any funds being found.
 While Bitcoin discovery process seems to be defined in way of using
 link:https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki#examples[`address_index`^]
 to search for the addresses the Solana uses an "account discovery approach" where
-the derivation path link:https://docs.solanalabs.com/cli/wallets/hardware/#specify-a-keypair-url[works with `account/change`^]
+the derivation path link:https://docs.anza.xyz/cli/wallets/hardware/#specify-a-keypair-url[works with `account/change`^]
 part of the BIP-44 path. And the hardware wallet then uses the `account` part to be the "changing" part for discovery.
 With that the wallet will search at second for an existing funds at addressed derived from path `m/44'/501'/1'/0'`.
 
 == Solana CLI utils
 
-If you are used to work with link:https://docs.solanalabs.com/cli/[Solana CLI]
+If you are used to work with link:https://docs.anza.xyz/cli/[Solana CLI]
 you can use the CLI to work with link:https://www.ledger.com/coin/wallet/solana[Ledger]
 and to get Solana public key addresses at particular derived path.
-Since the Agave release 4.0 the CLI supports link:https://trezor.io[Trezor] as well.
+Since the Agave release 4.0 the CLI supports link:https://docs.anza.xyz/cli/wallets/hardware/trezor[Trezor^] as well.
 When you connect your device use `solana-keygen pubkey`.
 The Solana CLI schema is `usb://<MANUFACTURER>[/<WALLET_ID>][?key=<DERIVATION_PATH>]`.
 
@@ -155,13 +155,29 @@ The key to sign with is always defined by the `key` part.
   if your Ledger wallet is connected to your computer and it is unlocked (opened)
 ====
 
-== The TypeScript client
+== The TypeScript client: solana-hw-wallet
 
 The library I ended up with is
 link:https://www.npmjs.com/package/@marinade.finance/solana-hw-wallet[`@marinade.finance/solana-hw-wallet`^]
 (source at link:https://github.com/marinade-finance/ledger-utils[GitHub^]).
-It takes the same `usb://` url as the Solana CLI and returns a `Wallet`
-that is compatible with the Anchor provider wallet.
+It signs with Ledger and Trezor and replaces the older Ledger-only `@marinade.finance/ledger-utils`.
+It takes the same `usb://` url as the Solana CLI.
+The vendor libraries are optional peer dependencies, so one installs only those for the device in use.
+Node.js 20.19+ is required.
+
+[source,sh]
+----
+npm install @marinade.finance/solana-hw-wallet
+# Ledger
+npm install @ledgerhq/hw-app-solana @marinade.finance/ledger-hid-transport
+# Trezor
+npm install @trezor/connect @trezor/transport
+# Anchor compatible Wallet
+npm install @solana/web3.js
+----
+
+With `@solana/web3.js` the library returns a `Wallet` that is compatible with the Anchor provider wallet,
+or `null` when the argument is not a hardware wallet url.
 A CLI then accepts a keypair file path or a hardware wallet url in the same `--keypair` argument.
 
 [source,ts]
@@ -170,15 +186,27 @@ import { parseHardwareWallet } from '@marinade.finance/solana-hw-wallet'
 
 const wallet =
   (await parseHardwareWallet(keypairArg, logger)) ??
-  new KeypairWallet(loadKeypairFile(keypairArg))
+  new KeypairWallet(loadKeypairFile(keypairArg)) // your own keypair file wallet
 
 await wallet.signTransaction(transaction)
 ----
 
-The vendor libraries are optional peer dependencies and are loaded with a dynamic `import()`
-only when the url asks for them.
+With `@solana/kit` the hardware wallet is a transaction and message signer:
+
+[source,ts]
+----
+import { openHardwareWallet } from '@marinade.finance/solana-hw-wallet'
+
+const signer = await openHardwareWallet('usb://ledger?key=0/0', logger)
+const message = setTransactionMessageFeePayerSigner(signer, transactionMessage)
+const transaction = await signTransactionMessageWithSigners(message)
+----
+
+The vendor libraries are loaded with a dynamic `import()` only when the url asks for them.
 A Trezor user does not have to compile the native USB HID module that Ledger needs,
 and a Ledger user does not download the Trezor connect with all its blockchain integrations.
+Version 1 transactions are refused before any device call,
+neither the Ledger Solana app nor the Trezor firmware can sign them yet.
 
 The url wallet id was the place where my first version differed from the Solana CLI.
 I took the pubkey in the url as the key to sign with and searched the device for its derivation path.
@@ -187,21 +215,23 @@ at `m/44'/501'` and signed with that key instead of the requested `0'/0'` one.
 The client now accepts both meanings: the pubkey matches either the base path (wallet id)
 or the requested derivation path, and when the `key` is set explicitly the search never replaces it.
 The account search runs only when the url carries a pubkey without the `key`,
-and it scans `m/44'/501'/a'/c'` with `a` and `c` up to the BIP-44 gap limit of 20.
+and it scans `m/44'/501'/a'` and `m/44'/501'/a'/c'` for `a` and `c` up to the BIP-44 gap limit of 20.
+With more devices connected the url has to carry the wallet id. The library does not pick the first one.
 
 == Ledger
 
 Ledger provides link:https://www.npmjs.com/package/@ledgerhq/hw-app-solana[`@ledgerhq/hw-app-solana`^]
-that talks to the Solana app on the device,
-and link:https://www.npmjs.com/package/@ledgerhq/hw-transport-node-hid-noevents[`@ledgerhq/hw-transport-node-hid-noevents`^]
-that is the USB HID transport for Node.js.
+that talks to the Solana app on the device.
+The Node.js USB HID transport `@ledgerhq/hw-transport-node-hid-noevents` is deprecated,
+so the library comes with its own
+link:https://www.npmjs.com/package/@marinade.finance/ledger-hid-transport[`@marinade.finance/ledger-hid-transport`^].
 
 [source,ts]
 ----
 import Solana from '@ledgerhq/hw-app-solana'
-import TransportNodeHid, { getDevices } from '@ledgerhq/hw-transport-node-hid-noevents'
+import TransportNodeHid, { getDevices } from '@marinade.finance/ledger-hid-transport'
 
-const [device] = getDevices()
+const [device] = await getDevices()
 const solana = new Solana(await TransportNodeHid.open(device.path))
 const { address } = await solana.getAddress("44'/501'/0'/0'")
 const { signature } = await solana.signTransaction(
@@ -223,9 +253,10 @@ and the user has to allow it in the Solana app settings.
 == Trezor
 
 Trezor provides link:https://www.npmjs.com/package/@trezor/connect[`@trezor/connect`^].
-In version 10 it runs fully in the Node.js process, it talks to the device over the Trezor Bridge
-when one is running, otherwise directly over USB.
-The Solana API is close to Ledger. The path is sent as an array of hardened indexes and the message as hex.
+In version 10 it runs fully in the Node.js process.
+By default it tries the Trezor Bridge first, then USB.
+The library uses USB only. The Bridge listens on an unauthenticated local port where any process could pose as the device.
+The Solana API is close to Ledger. The path is a string or an array of hardened indexes and the message goes as hex.
 
 [source,ts]
 ----
@@ -257,14 +288,16 @@ A CLI meets a few things a web application does not:
 == Off-chain messages
 
 Signing a text, e.g. to prove an ownership of an address, is defined by the
-link:https://github.com/solana-labs/solana/blob/master/docs/src/proposals/off-chain-message-signing.md[Solana off-chain message^] format.
+link:https://docs.anza.xyz/proposals/off-chain-message-signing[Solana off-chain message^] format.
 The message is prefixed by `0xff` and `solana offchain`, so it can never be a valid transaction.
-Ledger signs the format version 0 that contains an application domain and the list of signers.
+Ledger signs the format version 0 that contains an application domain and the list of signers,
+and the newer version 1 as well.
 Trezor signs only the version 1 that has no application domain.
 A signature made by one format does not verify with the other one.
 The verification needs to know which device made the signature.
 One more catch of the version 0: the 1232 bytes limit of the short formats is for the whole message including the header,
-so with one signer the text can have at most 1147 bytes.
+so with one signer the short format fits at most 1147 bytes of text.
+A longer text needs the format for up to 65535 bytes.
 
 == Testing without a device
 
@@ -272,7 +305,7 @@ Testing a hardware wallet client usually means somebody pressing buttons.
 I found three layers that do not need a person.
 
 The first is the key derivation itself. Trezor publishes the expected keys and signatures
-in its link:https://github.com/trezor/trezor-suite/tree/develop/packages/connect-core/e2e/__fixtures__[e2e test fixtures^]
+in its link:++https://github.com/trezor/trezor-suite/tree/develop/packages/connect-core/e2e/__fixtures__++[e2e test fixtures^]
 for the mnemonic `all all all all all all all all all all all all`.
 BIP-39 seed and SLIP-10 ed25519 derivation are a few lines with Node.js `crypto`:
 
@@ -316,8 +349,9 @@ The emulator showed one bug the simulated device did not.
 My stand-in of connect delivered the device events right in `init` and the real one delivers them later.
 A fake is as good as its model of the real thing.
 
-For Ledger there is the link:https://github.com/LedgerHQ/speculos[Speculos^] emulator as well.
-It needs the Solana app binary to be built or downloaded, so I stayed with the simulated device there.
+For Ledger the link:https://github.com/LedgerHQ/speculos[Speculos^] emulator does the same.
+A script builds the Solana app once in the Ledger app builder image
+and runs it on an emulated Nano S Plus with the `all` mnemonic.
 
 == Summary
 
