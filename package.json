@@ -140,5 +140,18 @@
   },
   "engines": {
     "node": ">=v18.0.0"
+  },
+  "allowScripts": {
+    "sharp@0.32.6": true,
+    "lmdb@2.5.2": true,
+    "lmdb@2.5.3": true,
+    "msgpackr-extract@3.0.7": true,
+    "@parcel/watcher@2.6.0": true,
+    "@swc/core@1.16.31": true,
+    "gatsby@5.16.1": true,
+    "core-js": false,
+    "core-js-pure": false,
+    "es5-ext": false,
+    "gatsby-cli": false
   }
 }
